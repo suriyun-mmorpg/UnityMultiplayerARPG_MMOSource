@@ -60,6 +60,7 @@ namespace MultiplayerARPG.MMO
             }
 
             long connectionId = requestHandler.ConnectionId;
+            long connectionSerial = GetConnectionSerial(connectionId);
             DatabaseApiResult<ValidateUserLoginResp> validateUserLoginResp = await DatabaseClient.ValidateUserLoginAsync(new ValidateUserLoginReq()
             {
                 Username = request.username,
@@ -87,8 +88,10 @@ namespace MultiplayerARPG.MMO
             if (_userPeersByUserId.ContainsKey(userId) || await MapContainsUser(userId))
             {
                 // Kick the user from game
-                if (_userPeersByUserId.ContainsKey(userId))
-                    KickClient(_userPeersByUserId[userId].connectionId, UITextKeys.UI_ERROR_ACCOUNT_LOGGED_IN_BY_OTHER);
+                // Only while the connection is still this user's: connection IDs are used again
+                if (_userPeersByUserId.TryGetValue(userId, out CentralUserPeerInfo loggedInUserPeerInfo) &&
+                    IsUserPeerConnection(userId, loggedInUserPeerInfo.connectionId))
+                    KickClient(loggedInUserPeerInfo.connectionId, UITextKeys.UI_ERROR_ACCOUNT_LOGGED_IN_BY_OTHER);
                 ClusterServer.KickUser(userId, UITextKeys.UI_ERROR_ACCOUNT_LOGGED_IN_BY_OTHER);
                 RemoveUserPeerByUserId(userId, out _);
                 result.InvokeError(new ResponseUserLoginMessage()
@@ -160,15 +163,12 @@ namespace MultiplayerARPG.MMO
                 });
                 return;
             }
+            // Its connection closed while the database was being asked. Nobody is there to answer, and nothing
+            // would ever remove the user from a connection which is already gone
+            if (!IsSameConnection(connectionId, connectionSerial))
+                return;
             // Update peer info
-            CentralUserPeerInfo userPeerInfo = new CentralUserPeerInfo()
-            {
-                connectionId = connectionId,
-                userId = userId,
-                accessToken = accessToken,
-            };
-            _userPeersByUserId[userId] = userPeerInfo;
-            _userPeers[connectionId] = userPeerInfo;
+            SetUserPeer(connectionId, userId, accessToken);
             // Response
             result.InvokeSuccess(new ResponseUserLoginMessage()
             {
@@ -330,6 +330,7 @@ namespace MultiplayerARPG.MMO
         {
 #if NET || NETCOREAPP || ((UNITY_EDITOR || UNITY_SERVER || !EXCLUDE_SERVER_CODES) && UNITY_STANDALONE)
             long connectionId = requestHandler.ConnectionId;
+            long connectionSerial = GetConnectionSerial(connectionId);
             string userId = request.userId;
             string accessToken = request.accessToken;
             DatabaseApiResult<ValidateAccessTokenResp> validateAccessTokenResp = await DatabaseClient.ValidateAccessTokenAsync(new ValidateAccessTokenReq()
@@ -375,16 +376,12 @@ namespace MultiplayerARPG.MMO
                 });
                 return;
             }
+            // Its connection closed while the database was being asked. Nobody is there to answer, and nothing
+            // would ever remove the user from a connection which is already gone
+            if (!IsSameConnection(connectionId, connectionSerial))
+                return;
             // Update peer info
-            RemoveUserPeerByUserId(userId, out _);
-            CentralUserPeerInfo userPeerInfo = new CentralUserPeerInfo()
-            {
-                connectionId = connectionId,
-                userId = userId,
-                accessToken = accessToken,
-            };
-            _userPeersByUserId[userId] = userPeerInfo;
-            _userPeers[connectionId] = userPeerInfo;
+            SetUserPeer(connectionId, userId, accessToken);
             // Response
             result.InvokeSuccess(new ResponseValidateAccessTokenMessage()
             {

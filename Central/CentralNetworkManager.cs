@@ -24,6 +24,10 @@ namespace MultiplayerARPG.MMO
         // User peers (Login / Register / Manager characters)
         protected readonly Dictionary<long, CentralUserPeerInfo> _userPeers = new Dictionary<long, CentralUserPeerInfo>();
         protected readonly Dictionary<string, CentralUserPeerInfo> _userPeersByUserId = new Dictionary<string, CentralUserPeerInfo>();
+        // A number of its own for each connection. Connection IDs are used again, so the ID alone cannot tell
+        // whether a connection is still the one a request came from
+        protected readonly Dictionary<long, long> _connectionSerials = new Dictionary<long, long>();
+        private long _lastConnectionSerial;
 #endif
 #if (UNITY_EDITOR || UNITY_SERVER || !EXCLUDE_SERVER_CODES) && UNITY_STANDALONE
         [Header("Cluster")]
@@ -232,6 +236,7 @@ namespace MultiplayerARPG.MMO
 #if NET || NETCOREAPP || ((UNITY_EDITOR || UNITY_SERVER || !EXCLUDE_SERVER_CODES) && UNITY_STANDALONE)
             _userPeers.Clear();
             _userPeersByUserId.Clear();
+            _connectionSerials.Clear();
 #endif
         }
 
@@ -289,9 +294,20 @@ namespace MultiplayerARPG.MMO
                 onClientDisconnected.Invoke(reason, socketError, message);
         }
 
+        public override void OnPeerConnected(long connectionId)
+        {
+            base.OnPeerConnected(connectionId);
+#if NET || NETCOREAPP || ((UNITY_EDITOR || UNITY_SERVER || !EXCLUDE_SERVER_CODES) && UNITY_STANDALONE)
+            _connectionSerials[connectionId] = ++_lastConnectionSerial;
+#endif
+        }
+
         public override void OnPeerDisconnected(long connectionId, DisconnectReason reason, SocketError socketError)
         {
             base.OnPeerDisconnected(connectionId, reason, socketError);
+#if NET || NETCOREAPP || ((UNITY_EDITOR || UNITY_SERVER || !EXCLUDE_SERVER_CODES) && UNITY_STANDALONE)
+            _connectionSerials.Remove(connectionId);
+#endif
             RemoveUserPeerByConnectionId(connectionId, out _);
         }
 
@@ -300,8 +316,11 @@ namespace MultiplayerARPG.MMO
 #if NET || NETCOREAPP || ((UNITY_EDITOR || UNITY_SERVER || !EXCLUDE_SERVER_CODES) && UNITY_STANDALONE)
             if (_userPeers.TryGetValue(connectionId, out userPeerInfo))
             {
-                _userPeersByUserId.Remove(userPeerInfo.userId);
                 _userPeers.Remove(connectionId);
+                // Only its own entry: the user may be logged in on another connection by now
+                if (_userPeersByUserId.TryGetValue(userPeerInfo.userId, out CentralUserPeerInfo userPeerInfoByUserId) &&
+                    userPeerInfoByUserId.connectionId == connectionId)
+                    _userPeersByUserId.Remove(userPeerInfo.userId);
                 return true;
             }
             return false;
@@ -316,8 +335,10 @@ namespace MultiplayerARPG.MMO
 #if NET || NETCOREAPP || ((UNITY_EDITOR || UNITY_SERVER || !EXCLUDE_SERVER_CODES) && UNITY_STANDALONE)
             if (_userPeersByUserId.TryGetValue(userId, out userPeerInfo))
             {
-                _userPeersByUserId.Remove(userPeerInfo.userId);
-                _userPeers.Remove(userPeerInfo.connectionId);
+                _userPeersByUserId.Remove(userId);
+                // Only its own entry: connection IDs are used again, so it may belong to another user by now
+                if (IsUserPeerConnection(userId, userPeerInfo.connectionId))
+                    _userPeers.Remove(userPeerInfo.connectionId);
                 return true;
             }
             return false;
@@ -326,6 +347,52 @@ namespace MultiplayerARPG.MMO
             return false;
 #endif
         }
+
+#if NET || NETCOREAPP || ((UNITY_EDITOR || UNITY_SERVER || !EXCLUDE_SERVER_CODES) && UNITY_STANDALONE)
+        /// <summary>
+        /// Is this user the one who is logged in on this connection?
+        /// </summary>
+        protected bool IsUserPeerConnection(string userId, long connectionId)
+        {
+            return _userPeers.TryGetValue(connectionId, out CentralUserPeerInfo userPeerInfo) && userPeerInfo.userId == userId;
+        }
+
+        /// <summary>
+        /// Records that this user is logged in on this connection. A user has one connection and a connection has
+        /// one user, so what either had before is removed first: an entry left behind would stay until the server
+        /// stops, and its connection ID is given to another client later, who would then be taken for its user
+        /// </summary>
+        protected void SetUserPeer(long connectionId, string userId, string accessToken)
+        {
+            RemoveUserPeerByConnectionId(connectionId, out _);
+            RemoveUserPeerByUserId(userId, out _);
+            CentralUserPeerInfo userPeerInfo = new CentralUserPeerInfo()
+            {
+                connectionId = connectionId,
+                userId = userId,
+                accessToken = accessToken,
+            };
+            _userPeersByUserId[userId] = userPeerInfo;
+            _userPeers[connectionId] = userPeerInfo;
+        }
+
+        /// <summary>
+        /// The number of the connection which has this ID now, to give to `IsSameConnection` after waiting
+        /// </summary>
+        protected long GetConnectionSerial(long connectionId)
+        {
+            return _connectionSerials.TryGetValue(connectionId, out long serial) ? serial : 0;
+        }
+
+        /// <summary>
+        /// Is the connection which has this ID still the one which had it when `GetConnectionSerial` was asked?
+        /// False when it closed meanwhile, also when another client got its ID since
+        /// </summary>
+        protected bool IsSameConnection(long connectionId, long serial)
+        {
+            return ContainsConnectionId(connectionId) && GetConnectionSerial(connectionId) == serial;
+        }
+#endif
 
         public async UniTask<bool> MapContainsUser(string userId)
         {
