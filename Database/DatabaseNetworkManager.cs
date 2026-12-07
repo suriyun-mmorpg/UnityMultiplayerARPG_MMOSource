@@ -39,6 +39,9 @@ namespace MultiplayerARPG.MMO
             get; set;
         }
 
+        // Rounds of the password hash, see `DefaultDatabaseUserLogin`
+        public int passwordHashIterations = DefaultDatabaseUserLogin.DefaultIterations;
+
         public bool ProceedingBeforeQuit { get; private set; } = false;
         public bool ReadyToQuit { get; private set; } = false;
 
@@ -104,9 +107,18 @@ namespace MultiplayerARPG.MMO
             Database.Initialize();
 #endif
 #if NET || NETCOREAPP || ((UNITY_EDITOR || UNITY_SERVER || !EXCLUDE_SERVER_CODES) && UNITY_STANDALONE)
+            ApplyPasswordHashIterations();
             await Database.DoMigration();
 #endif
         }
+
+#if NET || NETCOREAPP || ((UNITY_EDITOR || UNITY_SERVER || !EXCLUDE_SERVER_CODES) && UNITY_STANDALONE)
+        protected void ApplyPasswordHashIterations()
+        {
+            if (passwordHashIterations > 0 && Database.UserLoginManager is DefaultDatabaseUserLogin userLogin)
+                userLogin.Iterations = passwordHashIterations;
+        }
+#endif
 
         protected override void RegisterMessages()
         {
